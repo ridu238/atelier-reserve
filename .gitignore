@@ -1,0 +1,11 @@
+node_modules/
+.next/
+.netlify/
+out/
+data/
+.env.local
+.env*.local
+*.tsbuildinfo
+next-env.d.ts
+public/uploads/*
+!public/uploads/.gitkeep
