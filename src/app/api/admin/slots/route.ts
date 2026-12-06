@@ -1,8 +1,10 @@
-import crypto from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { requireAdminSession } from "@/lib/auth";
-import { getDb } from "@/lib/db";
-import { getShopSlotsForDate } from "@/lib/queries";
+import {
+  storeBlockAdminSlot,
+  storeGetShopSlotsForDate,
+  storeUnblockAdminSlot,
+} from "@/lib/store";
 import { isValidDateYMD, isValidTimeHM, sanitizeText } from "@/lib/validation";
 
 export async function GET(req: NextRequest) {
@@ -22,7 +24,7 @@ export async function GET(req: NextRequest) {
     );
   }
 
-  const availability = getShopSlotsForDate(shopId, date);
+  const availability = await storeGetShopSlotsForDate(shopId, date);
   return NextResponse.json({ shopId, date, ...availability });
 }
 
@@ -48,17 +50,12 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const db = getDb();
-    db.prepare(
-      `INSERT OR IGNORE INTO blocked_slots (block_id, shop_id, slot_date, slot_time, reason)
-       VALUES (?, ?, ?, ?, ?)`
-    ).run(
-      `blk-${crypto.randomUUID().slice(0, 8)}`,
+    await storeBlockAdminSlot({
       shopId,
-      body.date,
-      body.time,
-      sanitizeText(body.reason || "Blocked by administrator", 100)
-    );
+      date: body.date,
+      time: body.time,
+      reason: sanitizeText(body.reason || "Blocked by administrator", 100),
+    });
 
     return NextResponse.json({ ok: true });
   } catch {
@@ -87,10 +84,6 @@ export async function DELETE(req: NextRequest) {
     );
   }
 
-  const db = getDb();
-  db.prepare(
-    `DELETE FROM blocked_slots WHERE shop_id = ? AND slot_date = ? AND slot_time = ?`
-  ).run(shopId, date, time);
-
+  await storeUnblockAdminSlot({ shopId, date, time });
   return NextResponse.json({ ok: true });
 }

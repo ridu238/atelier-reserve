@@ -1,4 +1,3 @@
-import crypto from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import {
   createSessionRecord,
@@ -6,7 +5,7 @@ import {
   SESSION_COOKIE_NAME,
 } from "@/lib/auth";
 import { INACTIVITY_TIMEOUT_MS } from "@/lib/constants";
-import { getDb } from "@/lib/db";
+import { storeCreateCustomerUser } from "@/lib/store";
 import { sanitizeText } from "@/lib/validation";
 
 export async function POST(req: NextRequest) {
@@ -40,39 +39,23 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const db = getDb();
-    const existing = db
-      .prepare(
-        `SELECT user_id FROM users WHERE LOWER(authentication_reference) = ? LIMIT 1`
-      )
-      .get(email);
-
-    if (existing) {
-      return NextResponse.json(
-        { error: "An account with this email already exists. Please sign in." },
-        { status: 409 }
-      );
-    }
-
-    const userId = `user-cust-${crypto.randomUUID().slice(0, 8)}`;
-    const createdAt = new Date().toISOString();
-
-    db.prepare(
-      `INSERT INTO users (user_id, display_name, authentication_reference, password_hash, role, created_at)
-       VALUES (?, ?, ?, ?, 'customer', ?)`
-    ).run(userId, displayName, email, hashPassword(password), createdAt);
-
-    const { rawToken, session } = createSessionRecord({
-      userId,
-      role: "customer",
+    const user = await storeCreateCustomerUser({
       displayName,
+      email,
+      passwordHash: hashPassword(password),
+    });
+
+    const { rawToken, session } = await createSessionRecord({
+      userId: user.user_id,
+      role: "customer",
+      displayName: user.display_name,
     });
 
     const res = NextResponse.json(
       {
         authenticated: true,
         user: {
-          userId,
+          userId: user.user_id,
           role: session.role,
           displayName: session.displayName,
           email,
@@ -91,7 +74,13 @@ export async function POST(req: NextRequest) {
     });
 
     return res;
-  } catch {
+  } catch (err) {
+    if (err instanceof Error && err.message === "EMAIL_EXISTS") {
+      return NextResponse.json(
+        { error: "An account with this email already exists. Please sign in." },
+        { status: 409 }
+      );
+    }
     return NextResponse.json(
       { error: "Failed to register customer account." },
       { status: 400 }

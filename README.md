@@ -1,54 +1,50 @@
 # Atelier Reserve — Premium Booking Marketplace MVP
 
-A full-stack, privacy-first local booking marketplace built with **Next.js (App Router)**, **TypeScript**, **Tailwind CSS**, **Framer Motion**, and **SQLite (`node:sqlite`)**.
+A full-stack, privacy-first local booking marketplace built with **Next.js (App Router)**, **TypeScript**, **Tailwind CSS**, **Framer Motion**, and **Firebase Cloud Firestore** (with automatic local SQLite fallback).
+
+- **Live Netlify Site:** https://atelier-reserve.netlify.app
+- **Firebase Project:** `micro-business-booking` (Firestore Standard Edition)
 
 ## Key Features
 
-1. **Customer Homepage (`/`)**
-   - Luxury editorial design (`#F8F7F4` warm off-white, `#202020` charcoal, `#EAE5DC` soft beige, `#C6A875` champagne gold).
-   - Cinematic parallax hero section, horizontal category navigation (7 categories), live search, sorting (Popularity, Rating, Newest), Featured Houses, Popular Destinations, and Seasonal Privileges.
-   - Optional subtle Web Audio API UI sound effects (default **OFF**, toggle in header).
+1. **Unified Entry Login & Account Isolation (`/login`)**
+   - Verifies both **Customer** and **Administrator** accounts on entry.
+   - Supports multiple independent customer accounts (`/api/auth/register`) with per-account isolated booking history and digital receipts.
+   - Automatic **5-minute inactivity session timeout** with a 60-second warning modal.
 
-2. **Shop Details & Gated Booking System (`/shops/[slug]`, `/bookings`)**
-   - Interactive photo gallery + lightbox + custom-controlled HTML5 introduction video player.
-   - Live database-backed performance stats (average rating, review count, total bookings, popularity rank).
-   - Google Places API integration (`/api/shops/[id]/reviews`) when `GOOGLE_PLACES_API_KEY` and `google_place_id` are configured, with clearly-labeled demo fallback and Google attribution when not configured.
-   - Booking workflow modal appears **only** after clicking **Book Now** (with mobile floating CTA).
-   - Atomic double-booking prevention via SQLite `BEGIN IMMEDIATE` transactions and partial unique index (`idx_bookings_unique_active_slot`).
-   - Privacy-first guest booking (no IC number, home address, birth date, or payment card storage) and automatic **5-minute inactivity session expiration** with a 60-second warning dialog.
+2. **Customer Homepage (`/`)**
+   - Parallax hero, horizontal category navigation (7 categories), live search, sorting (Popularity, Rating, Newest), Featured Houses, Popular Destinations, and Seasonal Privileges.
+   - Optional subtle Web Audio API UI sound effects (default **OFF**).
 
-3. **Admin Dashboard (`/admin`, `/admin/login`)**
+3. **Shop Details & Gated Booking System (`/shops/[slug]`, `/bookings`)**
+   - Photo gallery + lightbox, custom-controlled MP4 introduction video player, live performance metrics, operating hours, and Google Places API reviews (`/api/shops/[id]/reviews`) with clearly-labeled demo fallback.
+   - Booking modal appears **only** after clicking **Book Now**.
+   - Atomic double-booking prevention using Firestore `runTransaction` (`slot_locks`) or SQLite `BEGIN IMMEDIATE` + unique partial index.
+
+4. **Admin Dashboard (`/admin`, `/admin/login`)**
    - Server-enforced RBAC with scrypt-hashed passwords and HTTP-only `SameSite=Lax` session cookies.
-   - Shop CRUD, image/video uploads (`/api/admin/upload`), operating hours editor, listing active toggle.
-   - Promotion creation, editing, validity dates, and one-click expired promotion purge.
-   - Booking search, status management (`Pending`, `Confirmed`, `Rejected`, `Cancelled`, `Completed`), time slot blocking/unblocking, and live analytics charts.
+   - Shop CRUD, image/video uploads, operating hours editor, promotion creation/cleanup, booking management, time slot blocking/unblocking, and live analytics charts.
 
-## Environment Configuration
+## Netlify + Firebase Environment Variables
 
-Copy `.env.example` to `.env.local` and adjust values before production deployment:
+In Netlify (**Project configuration > Environment variables**, scopes: **Builds** and **Functions**):
 
 ```bash
-SESSION_SECRET=your-long-random-secret
+SESSION_SECRET=<long-random-secret>
 ADMIN_EMAIL=admin@atelierreserve.com
-ADMIN_PASSWORD=AtelierAdmin!2026
+ADMIN_PASSWORD=<your-admin-password>
 ADMIN_DISPLAY_NAME=Maison Director
-GOOGLE_PLACES_API_KEY=
-DATABASE_PATH=./data/marketplace.db
+
+# From Firebase Console > Project Settings > Service accounts > Generate new private key
+FIREBASE_PROJECT_ID=micro-business-booking
+FIREBASE_CLIENT_EMAIL=<firebase-adminsdk-...@micro-business-booking.iam.gserviceaccount.com>
+FIREBASE_PRIVATE_KEY="-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----\n"
 ```
 
-## Running Locally
+After saving environment variables in Netlify, trigger a redeploy so Next.js routes connect to Cloud Firestore (`GET /api/health` will report `"backend": "firestore"`).
+
+## Deploying Firestore Rules & Indexes
 
 ```bash
-npm install
-npm run dev
-```
-
-Open `http://localhost:3000`.
-To access the Admin Dashboard, visit `http://localhost:3000/admin/login` and sign in with the seeded administrator credentials configured in `.env.local`.
-
-## Verification
-
-```bash
-npm run build
-npm run test:security
+npx -y firebase-tools@latest deploy --only firestore --project micro-business-booking
 ```

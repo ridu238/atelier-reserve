@@ -1,7 +1,7 @@
 import React, { Suspense } from "react";
 import { redirect } from "next/navigation";
 import { getCurrentSession } from "@/lib/auth";
-import { getActivePromotions, getPublicShops } from "@/lib/queries";
+import { storeGetActivePromotions, storeGetPublicShops } from "@/lib/store";
 import { HomeMarketplace } from "@/components/HomeMarketplace";
 
 export const dynamic = "force-dynamic";
@@ -12,8 +12,10 @@ export default async function HomePage() {
     redirect("/login");
   }
 
-  const initialShops = getPublicShops({ sort: "popularity" });
-  const initialPromotions = getActivePromotions();
+  const [initialShops, initialPromotions] = await Promise.all([
+    storeGetPublicShops({ sort: "popularity" }),
+    storeGetActivePromotions(),
+  ]);
 
   return (
     <Suspense

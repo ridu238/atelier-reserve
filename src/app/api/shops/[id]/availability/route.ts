@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getShopSlotsForDate } from "@/lib/queries";
+import { storeGetShopSlotsForDate } from "@/lib/store";
 import { isValidDateYMD } from "@/lib/validation";
 
 export async function GET(
@@ -18,6 +18,6 @@ export async function GET(
     );
   }
 
-  const availability = getShopSlotsForDate(id, date);
+  const availability = await storeGetShopSlotsForDate(id, date);
   return NextResponse.json({ date, ...availability });
 }

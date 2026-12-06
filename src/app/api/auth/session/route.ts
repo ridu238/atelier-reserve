@@ -7,7 +7,7 @@ import {
   verifyPassword,
 } from "@/lib/auth";
 import { INACTIVITY_TIMEOUT_MS } from "@/lib/constants";
-import { getDb } from "@/lib/db";
+import { storeFindUserByEmail } from "@/lib/store";
 import { sanitizeText } from "@/lib/validation";
 
 export async function GET() {
@@ -52,7 +52,7 @@ export async function POST(req: NextRequest) {
 
     if (body.mode === "guest") {
       const alias = sanitizeText(body.displayName || "Guest", 50) || "Guest";
-      const { rawToken, session } = createSessionRecord({
+      const { rawToken, session } = await createSessionRecord({
         userId: null,
         role: "guest",
         displayName: alias,
@@ -76,7 +76,6 @@ export async function POST(req: NextRequest) {
       return res;
     }
 
-    // Admin or customer account login
     const email = sanitizeText(body.email || "", 120).toLowerCase();
     const password = typeof body.password === "string" ? body.password : "";
 
@@ -87,20 +86,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const db = getDb();
-    const user = db
-      .prepare(
-        `SELECT user_id, display_name, password_hash, role
-         FROM users WHERE LOWER(authentication_reference) = ? LIMIT 1`
-      )
-      .get(email) as
-      | {
-          user_id: string;
-          display_name: string;
-          password_hash: string;
-          role: "customer" | "admin";
-        }
-      | undefined;
+    const user = await storeFindUserByEmail(email);
 
     if (!user || !verifyPassword(password, user.password_hash)) {
       return NextResponse.json(
@@ -109,7 +95,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const { rawToken, session } = createSessionRecord({
+    const { rawToken, session } = await createSessionRecord({
       userId: user.user_id,
       role: user.role,
       displayName: user.display_name,
@@ -134,13 +120,16 @@ export async function POST(req: NextRequest) {
     });
     return res;
   } catch {
-    return NextResponse.json({ error: "Invalid request payload." }, { status: 400 });
+    return NextResponse.json(
+      { error: "Invalid request payload." },
+      { status: 400 }
+    );
   }
 }
 
 export async function DELETE(req: NextRequest) {
   const token = req.cookies.get(SESSION_COOKIE_NAME)?.value;
-  deleteSessionByToken(token);
+  await deleteSessionByToken(token);
   const res = NextResponse.json({ ok: true });
   res.cookies.delete(SESSION_COOKIE_NAME);
   return res;

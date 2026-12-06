@@ -1,0 +1,498 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Architecture Note:
+    //   The Atelier Reserve Next.js backend (API routes & Server Components
+    //   hosted on Netlify) uses the `firebase-admin` SDK with server-side
+    //   session cookies and RBAC. Because `firebase-admin` bypasses security
+    //   rules by design, all client SDK writes and private reads are denied
+    //   below. Only active public catalog reads are permitted if queried via
+    //   a client SDK.
+    //
+    // Collection: shops
+    // Document ID: shop_id (string, e.g. "shop-01")
+    // Fields:
+    //   - shop_id: string (required, immutable, 1..64 chars)
+    //   - slug: string (required, 1..80 chars)
+    //   - shop_name: string (required, 1..120 chars)
+    //   - short_description: string (required, 1..300 chars)
+    //   - description: string (required, 1..4000 chars)
+    //   - category: string (required, enum of 7 marketplace categories)
+    //   - location: string (required, 1..200 chars)
+    //   - contact_information: string (required, public storefront contact, 1..250 chars)
+    //   - operating_hours: map or JSON string (required, mon..sun schedule)
+    //   - cover_image: string (required, media path or https URL, 1..500 chars)
+    //   - gallery_images: list (required, max 20 items)
+    //   - introduction_video: string (optional, media path or https URL, <= 500 chars)
+    //   - google_place_id: string (optional, <= 128 chars)
+    //   - rating: number (required, 0..5)
+    //   - review_count: int (required, >= 0)
+    //   - is_featured: bool (required)
+    //   - is_active: bool (required) - only `true` docs are publicly readable
+    //   - created_at: string (required, immutable, ISO date/timestamp string, <= 40 chars)
+    //
+    // Collection: services
+    // Document ID: service_id (string, e.g. "srv-01a")
+    // Fields:
+    //   - service_id: string (required, immutable, 1..64 chars)
+    //   - shop_id: string (required, immutable, 1..64 chars)
+    //   - service_name: string (required, 1..120 chars)
+    //   - description: string (required, 1..1000 chars)
+    //   - duration: int (required, > 0 and <= 1440 minutes)
+    //   - price: number (required, >= 0 and <= 1000000)
+    //   - is_active: bool (required) - only `true` docs are publicly readable
+    //
+    // Collection: promotions
+    // Document ID: promotion_id (string, e.g. "promo-01")
+    // Fields:
+    //   - promotion_id: string (required, immutable, 1..64 chars)
+    //   - shop_id: string (required, immutable, 1..64 chars)
+    //   - title: string (required, 1..120 chars)
+    //   - description: string (required, 1..1000 chars)
+    //   - discount: string (required, 1..64 chars)
+    //   - banner_image: string (optional, <= 500 chars)
+    //   - start_date: string (required, YYYY-MM-DD)
+    //   - end_date: string (required, YYYY-MM-DD)
+    //   - is_active: bool (required) - only `true` docs are publicly readable
+    //   - created_at: string (required, immutable, <= 40 chars)
+    //
+    // Collection: reviews
+    // Document ID: review_id (string)
+    // Fields:
+    //   - review_id: string (required, immutable, 1..64 chars)
+    //   - shop_id: string (required, immutable, 1..64 chars)
+    //   - author_name: string (required, public display name, 1..80 chars, no PII)
+    //   - rating: int (required, 1..5)
+    //   - comment: string (required, 1..2000 chars)
+    //   - review_date: string (required, <= 40 chars)
+    //   - source: string (required, <= 64 chars)
+    //
+    // Collection: bookings (PRIVATE / SERVER-ONLY)
+    // Document ID: booking_id (string)
+    // Fields:
+    //   - booking_id, booking_code, shop_id, service_id, customer_reference,
+    //     customer_name, customer_contact, booking_date, booking_time,
+    //     booking_status ('Pending'|'Confirmed'|'Rejected'|'Cancelled'|'Completed'),
+    //     promotion_applied, notes, created_at
+    //   Contains customer PII; strictly denied to all client SDK reads/writes.
+    //
+    // Collection: slot_locks (SERVER-ONLY)
+    // Document ID: deterministic lock key (e.g. "{shop_id}_{date}_{time}")
+    //   Atomic double-booking lock documents; strictly denied to all clients.
+    //
+    // Collection: blocked_slots (SERVER-ONLY)
+    // Document ID: block_id (string)
+    // Fields:
+    //   - block_id, shop_id, slot_date, slot_time, reason
+    //   Admin-managed slot blocks; strictly denied to all clients.
+    //
+    // Collection: users (PRIVATE / SERVER-ONLY)
+    // Document ID: user_id (string)
+    // Fields:
+    //   - user_id, display_name, authentication_reference, password_hash,
+    //     role ('customer'|'admin'), created_at
+    //   Contains credentials & PII; strictly denied to all clients.
+    //
+    // Collection: sessions (PRIVATE / SERVER-ONLY)
+    // Document ID: session_id (string)
+    // Fields:
+    //   - session_id, user_id, token_hash, role ('guest'|'customer'|'admin'),
+    //     display_name, last_activity_at, expires_at, created_at
+    //   Contains session token hashes; strictly denied to all clients.
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Check if the request is authenticated via Firebase Auth
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Check if authenticated user owns the target document ID
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Check if authenticated user is the owner based on document's uid field
+    function isDocOwner() {
+      return isAuthenticated() && request.auth.uid == resource.data.uid;
+    }
+
+    // Check admin privileges from trusted Firebase Auth custom claims only
+    function isAdmin() {
+      return isAuthenticated() && request.auth.token.admin == true;
+    }
+
+    // Verify UID hasn't been tampered with on create
+    function uidUnchanged() {
+      return !('uid' in request.resource.data) ||
+        request.resource.data.uid == request.auth.uid;
+    }
+
+    // Ensure uid field is not modified on update
+    function uidNotModified() {
+      return !('uid' in request.resource.data) ||
+        request.resource.data.uid == resource.data.uid;
+    }
+
+    // Validate required fields exist
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    // Validate document contains only allowed fields
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    // Validate immutable fields have not changed on update
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    // Validate string length bounds on request.resource.data
+    function validStringLength(field, minLen, maxLen) {
+      return request.resource.data[field] is string &&
+        request.resource.data[field].size() >= minLen &&
+        request.resource.data[field].size() <= maxLen;
+    }
+
+    // Validate string length bounds on an arbitrary data map
+    function isValidStringValue(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    // Validate optional string (if present, must be string within bounds)
+    function isValidOptionalString(field, minLen, maxLen) {
+      return !(field in request.resource.data) ||
+        (request.resource.data[field] is string &&
+         request.resource.data[field].size() >= minLen &&
+         request.resource.data[field].size() <= maxLen);
+    }
+
+    // Validate URL format (must start with https:// or http://)
+    function isValidUrl(url) {
+      return url is string &&
+        url.size() <= 500 &&
+        (url.matches("^https://.*") || url.matches("^http://.*"));
+    }
+
+    // Validate marketplace media path or HTTPS URL
+    function isValidMediaUrl(url) {
+      return url is string &&
+        url.size() > 0 &&
+        url.size() <= 500 &&
+        (url.matches("^/images/.*") ||
+         url.matches("^/uploads/.*") ||
+         url.matches("^/videos/.*") ||
+         url.matches("^https://.*"));
+    }
+
+    // Validate email format
+    function isValidEmail(email) {
+      return email is string &&
+        email.size() <= 254 &&
+        email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    // Validate ISO 8601 date-time string format (YYYY-MM-DDTHH:MM:SS)
+    function isValidDateString(dateStr) {
+      return dateStr is string &&
+        dateStr.size() <= 40 &&
+        dateStr.matches("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}.*Z?$");
+    }
+
+    // Validate YYYY-MM-DD date string format
+    function isValidYmdDate(dateStr) {
+      return dateStr is string &&
+        dateStr.matches("^\\d{4}-\\d{2}-\\d{2}$");
+    }
+
+    // Validate HH:MM 24-hour time string format
+    function isValidTimeHm(timeStr) {
+      return timeStr is string &&
+        timeStr.matches("^([01]\\d|2[0-3]):[0-5]\\d$");
+    }
+
+    // Validate a string path is scoped to the authenticated user's directory
+    function isScopedPath(path) {
+      return isAuthenticated() &&
+        path is string &&
+        path.size() <= 300 &&
+        path.matches("^users/" + request.auth.uid + "/.*");
+    }
+
+    // Validate positive number
+    function isPositive(field) {
+      return request.resource.data[field] is number &&
+        request.resource.data[field] > 0;
+    }
+
+    // Validate list type and size ceiling
+    function isValidList(list, maxSize) {
+      return list is list && list.size() <= maxSize;
+    }
+
+    // Validate map contains only allowed keys
+    function isValidMap(mapData, allowedKeys) {
+      return mapData is map && mapData.keys().hasOnly(allowedKeys);
+    }
+
+    // Validate timestamp is recent (within last 5 minutes)
+    function isRecent(time) {
+      return time is timestamp &&
+        time > request.time - duration.value(5, 'm') &&
+        time <= request.time;
+    }
+
+    // Check whether a catalog document is explicitly marked active
+    function isActiveCatalogDoc() {
+      return resource.data.is_active == true;
+    }
+
+    // ===============================================================
+    // Domain Validators (Strict Schema & Bounds)
+    // ===============================================================
+
+    function isValidShop(data) {
+      let allowedFields = [
+        'shop_id', 'slug', 'shop_name', 'short_description', 'description',
+        'category', 'location', 'contact_information', 'operating_hours',
+        'cover_image', 'gallery_images', 'introduction_video', 'google_place_id',
+        'rating', 'review_count', 'is_featured', 'is_active', 'created_at'
+      ];
+      let requiredFields = [
+        'shop_id', 'slug', 'shop_name', 'short_description', 'description',
+        'category', 'location', 'contact_information', 'operating_hours',
+        'cover_image', 'gallery_images', 'rating', 'review_count',
+        'is_featured', 'is_active', 'created_at'
+      ];
+      let validCategories = [
+        'Restaurants', 'Barbershop', 'Salon', 'Car Service',
+        'Healthcare', 'Sports & Recreation', 'Others'
+      ];
+      return data.keys().hasOnly(allowedFields) &&
+        data.keys().hasAll(requiredFields) &&
+        isValidStringValue(data.shop_id, 1, 64) &&
+        isValidStringValue(data.slug, 1, 80) &&
+        isValidStringValue(data.shop_name, 1, 120) &&
+        isValidStringValue(data.short_description, 1, 300) &&
+        isValidStringValue(data.description, 1, 4000) &&
+        data.category in validCategories &&
+        isValidStringValue(data.location, 1, 200) &&
+        isValidStringValue(data.contact_information, 1, 250) &&
+        (isValidMap(data.operating_hours, ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun']) ||
+         isValidStringValue(data.operating_hours, 2, 2000)) &&
+        isValidMediaUrl(data.cover_image) &&
+        isValidList(data.gallery_images, 20) &&
+        (!('introduction_video' in data) || data.introduction_video == '' || isValidMediaUrl(data.introduction_video)) &&
+        (!('google_place_id' in data) || isValidStringValue(data.google_place_id, 0, 128)) &&
+        data.rating is number && data.rating >= 0 && data.rating <= 5 &&
+        data.review_count is int && data.review_count >= 0 &&
+        data.is_featured is bool &&
+        data.is_active is bool &&
+        isValidStringValue(data.created_at, 10, 40);
+    }
+
+    function isValidService(data) {
+      let allowedFields = [
+        'service_id', 'shop_id', 'service_name', 'description',
+        'duration', 'price', 'is_active'
+      ];
+      return data.keys().hasOnly(allowedFields) &&
+        data.keys().hasAll(allowedFields) &&
+        isValidStringValue(data.service_id, 1, 64) &&
+        isValidStringValue(data.shop_id, 1, 64) &&
+        isValidStringValue(data.service_name, 1, 120) &&
+        isValidStringValue(data.description, 1, 1000) &&
+        data.duration is int && data.duration > 0 && data.duration <= 1440 &&
+        data.price is number && data.price >= 0 && data.price <= 1000000 &&
+        data.is_active is bool;
+    }
+
+    function isValidPromotion(data) {
+      let allowedFields = [
+        'promotion_id', 'shop_id', 'title', 'description', 'discount',
+        'banner_image', 'start_date', 'end_date', 'is_active', 'created_at'
+      ];
+      let requiredFields = [
+        'promotion_id', 'shop_id', 'title', 'description', 'discount',
+        'start_date', 'end_date', 'is_active', 'created_at'
+      ];
+      return data.keys().hasOnly(allowedFields) &&
+        data.keys().hasAll(requiredFields) &&
+        isValidStringValue(data.promotion_id, 1, 64) &&
+        isValidStringValue(data.shop_id, 1, 64) &&
+        isValidStringValue(data.title, 1, 120) &&
+        isValidStringValue(data.description, 1, 1000) &&
+        isValidStringValue(data.discount, 1, 64) &&
+        (!('banner_image' in data) || data.banner_image == '' || isValidMediaUrl(data.banner_image)) &&
+        isValidYmdDate(data.start_date) &&
+        isValidYmdDate(data.end_date) &&
+        data.is_active is bool &&
+        isValidStringValue(data.created_at, 10, 40);
+    }
+
+    function isValidReview(data) {
+      let allowedFields = [
+        'review_id', 'shop_id', 'author_name', 'rating',
+        'comment', 'review_date', 'source'
+      ];
+      return data.keys().hasOnly(allowedFields) &&
+        data.keys().hasAll(allowedFields) &&
+        isValidStringValue(data.review_id, 1, 64) &&
+        isValidStringValue(data.shop_id, 1, 64) &&
+        isValidStringValue(data.author_name, 1, 80) &&
+        data.rating is int && data.rating >= 1 && data.rating <= 5 &&
+        isValidStringValue(data.comment, 1, 2000) &&
+        isValidStringValue(data.review_date, 10, 40) &&
+        isValidStringValue(data.source, 1, 64);
+    }
+
+    function isValidBooking(data) {
+      let allowedFields = [
+        'booking_id', 'booking_code', 'shop_id', 'service_id',
+        'customer_reference', 'customer_name', 'customer_contact',
+        'booking_date', 'booking_time', 'booking_status',
+        'promotion_applied', 'notes', 'created_at'
+      ];
+      let requiredFields = [
+        'booking_id', 'booking_code', 'shop_id', 'customer_reference',
+        'customer_name', 'booking_date', 'booking_time',
+        'booking_status', 'created_at'
+      ];
+      let validStatuses = [
+        'Pending', 'Confirmed', 'Rejected', 'Cancelled', 'Completed'
+      ];
+      return data.keys().hasOnly(allowedFields) &&
+        data.keys().hasAll(requiredFields) &&
+        isValidStringValue(data.booking_id, 1, 64) &&
+        isValidStringValue(data.booking_code, 1, 32) &&
+        isValidStringValue(data.shop_id, 1, 64) &&
+        (!('service_id' in data) || data.service_id == null || isValidStringValue(data.service_id, 1, 64)) &&
+        isValidStringValue(data.customer_reference, 1, 128) &&
+        isValidStringValue(data.customer_name, 1, 100) &&
+        (!('customer_contact' in data) || isValidStringValue(data.customer_contact, 0, 254)) &&
+        isValidYmdDate(data.booking_date) &&
+        isValidTimeHm(data.booking_time) &&
+        data.booking_status in validStatuses &&
+        (!('promotion_applied' in data) || isValidStringValue(data.promotion_applied, 0, 120)) &&
+        (!('notes' in data) || isValidStringValue(data.notes, 0, 1000)) &&
+        isValidStringValue(data.created_at, 10, 40);
+    }
+
+    function isValidBlockedSlot(data) {
+      let allowedFields = [
+        'block_id', 'shop_id', 'slot_date', 'slot_time', 'reason'
+      ];
+      return data.keys().hasOnly(allowedFields) &&
+        data.keys().hasAll(allowedFields) &&
+        isValidStringValue(data.block_id, 1, 64) &&
+        isValidStringValue(data.shop_id, 1, 64) &&
+        isValidYmdDate(data.slot_date) &&
+        isValidTimeHm(data.slot_time) &&
+        isValidStringValue(data.reason, 1, 200);
+    }
+
+    function isValidUser(data) {
+      let allowedFields = [
+        'user_id', 'display_name', 'authentication_reference',
+        'password_hash', 'role', 'created_at'
+      ];
+      return data.keys().hasOnly(allowedFields) &&
+        data.keys().hasAll(allowedFields) &&
+        isValidStringValue(data.user_id, 1, 64) &&
+        isValidStringValue(data.display_name, 1, 100) &&
+        isValidStringValue(data.authentication_reference, 1, 254) &&
+        isValidStringValue(data.password_hash, 1, 256) &&
+        data.role in ['customer', 'admin'] &&
+        isValidStringValue(data.created_at, 10, 40);
+    }
+
+    function isValidSession(data) {
+      let allowedFields = [
+        'session_id', 'user_id', 'token_hash', 'role',
+        'display_name', 'last_activity_at', 'expires_at', 'created_at'
+      ];
+      return data.keys().hasOnly(allowedFields) &&
+        data.keys().hasAll(allowedFields) &&
+        isValidStringValue(data.session_id, 1, 64) &&
+        (data.user_id == null || isValidStringValue(data.user_id, 1, 64)) &&
+        isValidStringValue(data.token_hash, 1, 128) &&
+        data.role in ['guest', 'customer', 'admin'] &&
+        isValidStringValue(data.display_name, 1, 100) &&
+        data.last_activity_at is int && data.last_activity_at > 0 &&
+        data.expires_at is int && data.expires_at >= data.last_activity_at &&
+        data.created_at is int && data.created_at > 0;
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // Public catalog: active shop storefronts only; all writes via server admin SDK
+    match /shops/{shopId} {
+      allow get, list: if isActiveCatalogDoc();
+      allow write: if false;
+    }
+
+    // Public catalog: active services only; all writes via server admin SDK
+    match /services/{serviceId} {
+      allow get, list: if isActiveCatalogDoc();
+      allow write: if false;
+    }
+
+    // Public catalog: active promotions only; all writes via server admin SDK
+    match /promotions/{promotionId} {
+      allow get, list: if isActiveCatalogDoc();
+      allow write: if false;
+    }
+
+    // Public catalog: venue reviews (no PII); all writes via server admin SDK
+    match /reviews/{reviewId} {
+      allow get, list: if true;
+      allow write: if false;
+    }
+
+    // Private customer bookings (contains PII): server-only via firebase-admin
+    match /bookings/{bookingId} {
+      allow read, write: if false;
+    }
+
+    // Atomic double-booking slot locks: server-only via firebase-admin
+    match /slot_locks/{lockId} {
+      allow read, write: if false;
+    }
+
+    // Admin-blocked calendar slots: server-only via firebase-admin
+    match /blocked_slots/{blockId} {
+      allow read, write: if false;
+    }
+
+    // User accounts & password hashes: server-only via firebase-admin
+    match /users/{userId} {
+      allow read, write: if false;
+    }
+
+    // Server-side session tokens & inactivity timestamps: server-only via firebase-admin
+    match /sessions/{sessionId} {
+      allow read, write: if false;
+    }
+
+    // ===============================================================
+    // Default Deny Fallback
+    // ===============================================================
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

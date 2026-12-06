@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getDb } from "@/lib/db";
+import { storeGetShopReviews } from "@/lib/store";
 
 interface ReviewItem {
   review_id: string;
@@ -7,7 +7,7 @@ interface ReviewItem {
   rating: number;
   comment: string;
   review_date: string;
-  source: "google_places_api" | "google_places_demo" | "local";
+  source: string;
 }
 
 export async function GET(
@@ -15,30 +15,15 @@ export async function GET(
   context: { params: Promise<{ id: string }> }
 ) {
   const { id } = await context.params;
-  const db = getDb();
+  const data = await storeGetShopReviews(id);
 
-  const shop = db
-    .prepare(
-      `SELECT shop_id, shop_name, google_place_id, rating, review_count
-       FROM shops WHERE (shop_id = ? OR slug = ?) AND is_active = 1 LIMIT 1`
-    )
-    .get(id, id) as
-    | {
-        shop_id: string;
-        shop_name: string;
-        google_place_id: string;
-        rating: number;
-        review_count: number;
-      }
-    | undefined;
-
-  if (!shop) {
+  if (!data) {
     return NextResponse.json({ error: "Shop not found." }, { status: 404 });
   }
 
+  const { shop, reviews } = data;
   const apiKey = process.env.GOOGLE_PLACES_API_KEY?.trim();
 
-  // Official Google Places API (New) integration when API key and Place ID are configured
   if (apiKey && shop.google_place_id) {
     try {
       const response = await fetch(
@@ -56,7 +41,7 @@ export async function GET(
       );
 
       if (response.ok) {
-        const data = (await response.json()) as {
+        const gData = (await response.json()) as {
           rating?: number;
           userRatingCount?: number;
           reviews?: Array<{
@@ -68,7 +53,7 @@ export async function GET(
           }>;
         };
 
-        const googleReviews: ReviewItem[] = (data.reviews || []).map(
+        const googleReviews: ReviewItem[] = (gData.reviews || []).map(
           (r, idx) => ({
             review_id: `gp-${idx}`,
             author_name: r.authorAttribution?.displayName || "Google User",
@@ -84,30 +69,22 @@ export async function GET(
         return NextResponse.json({
           mode: "live_google_places",
           attribution: "Reviews powered by Google Maps",
-          average_rating: data.rating ?? shop.rating,
-          total_reviews: data.userRatingCount ?? googleReviews.length,
+          average_rating: gData.rating ?? shop.rating,
+          total_reviews: gData.userRatingCount ?? googleReviews.length,
           reviews: googleReviews,
         });
       }
     } catch {
-      // Fall through cleanly to local/demo fallback on network or quota issues
+      // Fallback gracefully
     }
   }
-
-  // Graceful fallback to database-stored demo / local reviews
-  const localRows = db
-    .prepare(
-      `SELECT review_id, author_name, rating, comment, review_date, source
-       FROM reviews WHERE shop_id = ? ORDER BY review_date DESC`
-    )
-    .all(shop.shop_id) as unknown as ReviewItem[];
 
   return NextResponse.json({
     mode: "demo_fallback",
     attribution:
       "Google Maps Review Preview (Demo Data — configure GOOGLE_PLACES_API_KEY & Place ID for live Google Places API reviews)",
     average_rating: shop.rating,
-    total_reviews: shop.review_count || localRows.length,
-    reviews: localRows,
+    total_reviews: shop.review_count || reviews.length,
+    reviews,
   });
 }

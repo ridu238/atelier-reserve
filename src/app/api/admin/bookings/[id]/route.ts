@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAdminSession } from "@/lib/auth";
-import { getDb } from "@/lib/db";
+import { storeUpdateAdminBookingStatus } from "@/lib/store";
 import { isValidBookingStatus } from "@/lib/validation";
 
 export async function PATCH(
@@ -23,14 +23,8 @@ export async function PATCH(
       );
     }
 
-    const db = getDb();
-    const res = db
-      .prepare(
-        `UPDATE bookings SET booking_status = ? WHERE booking_id = ? OR booking_code = ?`
-      )
-      .run(body.status, id, id);
-
-    if (res.changes === 0) {
+    const updated = await storeUpdateAdminBookingStatus(id, body.status);
+    if (!updated) {
       return NextResponse.json({ error: "Booking not found." }, { status: 404 });
     }
 

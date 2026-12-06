@@ -1,7 +1,7 @@
 import { notFound, redirect } from "next/navigation";
 import { ShopProfileView } from "@/components/ShopProfileView";
 import { getCurrentSession } from "@/lib/auth";
-import { getShopDetails } from "@/lib/queries";
+import { storeGetShopDetails } from "@/lib/store";
 
 export const dynamic = "force-dynamic";
 
@@ -16,7 +16,7 @@ export default async function ShopPage({
     redirect(`/login?next=${encodeURIComponent(`/shops/${slug}`)}`);
   }
 
-  const shop = getShopDetails(slug, false);
+  const shop = await storeGetShopDetails(slug, false);
 
   if (!shop) {
     notFound();

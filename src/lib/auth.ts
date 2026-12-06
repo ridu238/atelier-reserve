@@ -1,7 +1,13 @@
 import crypto from "node:crypto";
 import { cookies } from "next/headers";
 import { INACTIVITY_TIMEOUT_MS } from "./constants";
-import { getDb } from "./db";
+import {
+  storeCreateSession,
+  storeDeleteSessionById,
+  storeDeleteSessionByTokenHash,
+  storeFindSessionByTokenHash,
+  storeTouchSession,
+} from "./store";
 
 export const SESSION_COOKIE_NAME = "atelier_session";
 
@@ -43,31 +49,27 @@ export interface SessionPayload {
   expiresAt: number;
 }
 
-export function createSessionRecord(params: {
+export async function createSessionRecord(params: {
   userId: string | null;
   role: "guest" | "customer" | "admin";
   displayName: string;
-}): { rawToken: string; session: SessionPayload } {
-  const db = getDb();
+}): Promise<{ rawToken: string; session: SessionPayload }> {
   const rawToken = crypto.randomBytes(32).toString("hex");
   const tokenHash = hashSessionToken(rawToken);
   const sessionId = crypto.randomUUID();
   const now = Date.now();
-  const expiresAt = now + 24 * 60 * 60 * 1000; // hard max 24h, inactivity cap 5m
+  const expiresAt = now + 24 * 60 * 60 * 1000;
 
-  db.prepare(
-    `INSERT INTO sessions (session_id, user_id, token_hash, role, display_name, last_activity_at, expires_at, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(
-    sessionId,
-    params.userId,
-    tokenHash,
-    params.role,
-    params.displayName,
-    now,
-    expiresAt,
-    now
-  );
+  await storeCreateSession({
+    session_id: sessionId,
+    user_id: params.userId,
+    token_hash: tokenHash,
+    role: params.role,
+    display_name: params.displayName,
+    last_activity_at: now,
+    expires_at: expiresAt,
+    created_at: now,
+  });
 
   return {
     rawToken,
@@ -82,48 +84,33 @@ export function createSessionRecord(params: {
   };
 }
 
-export function getSessionFromToken(
+export async function getSessionFromToken(
   rawToken: string | undefined,
   touchActivity = true
-): { session: SessionPayload | null; expiredReason?: "inactivity" | "expired" } {
+): Promise<{
+  session: SessionPayload | null;
+  expiredReason?: "inactivity" | "expired";
+}> {
   if (!rawToken) return { session: null };
-  const db = getDb();
   const tokenHash = hashSessionToken(rawToken);
-  const row = db
-    .prepare(
-      `SELECT session_id, user_id, role, display_name, last_activity_at, expires_at
-       FROM sessions WHERE token_hash = ?`
-    )
-    .get(tokenHash) as
-    | {
-        session_id: string;
-        user_id: string | null;
-        role: "guest" | "customer" | "admin";
-        display_name: string;
-        last_activity_at: number;
-        expires_at: number;
-      }
-    | undefined;
-
+  const row = await storeFindSessionByTokenHash(tokenHash);
   if (!row) return { session: null };
 
   const now = Date.now();
   if (now > row.expires_at) {
-    db.prepare(`DELETE FROM sessions WHERE session_id = ?`).run(row.session_id);
+    await storeDeleteSessionById(row.session_id);
     return { session: null, expiredReason: "expired" };
   }
 
   if (now - row.last_activity_at > INACTIVITY_TIMEOUT_MS) {
-    db.prepare(`DELETE FROM sessions WHERE session_id = ?`).run(row.session_id);
+    await storeDeleteSessionById(row.session_id);
     return { session: null, expiredReason: "inactivity" };
   }
 
   let lastActivityAt = row.last_activity_at;
   if (touchActivity) {
     lastActivityAt = now;
-    db.prepare(
-      `UPDATE sessions SET last_activity_at = ? WHERE session_id = ?`
-    ).run(now, row.session_id);
+    await storeTouchSession(row.session_id, now);
   }
 
   return {
@@ -166,9 +153,8 @@ export async function requireAdminSession() {
   return { ok: true as const, session: result.session };
 }
 
-export function deleteSessionByToken(rawToken: string | undefined) {
+export async function deleteSessionByToken(rawToken: string | undefined) {
   if (!rawToken) return;
-  const db = getDb();
   const tokenHash = hashSessionToken(rawToken);
-  db.prepare(`DELETE FROM sessions WHERE token_hash = ?`).run(tokenHash);
+  await storeDeleteSessionByTokenHash(tokenHash);
 }
